@@ -4,7 +4,9 @@ import ast
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,7 +26,7 @@ from codejig.watermark import ATTRIBUTION, INVISIBLE_CHARS
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 DEFAULT_URL = "http://localhost:20128/v1"
-DEFAULT_MODEL = "ag/gemini-3.8-flash-high"
+DEFAULT_MODEL = "gemini-4-neon-high"
 PERSONA = (
     "You edit code comments and docstrings so they read like a busy senior engineer wrote them. "
     "Plain words, short sentences, say what is non-obvious or why, never restate the code. "
@@ -161,6 +163,35 @@ def rewrite_text(text: str, path: str, ask) -> tuple[str, int, int]:
     return (new_text, done, len(blocks) - done) if done else (text, 0, len(blocks))
 
 
+def antigravity(model: str, persona: str):
+    def ask(blocks):
+        prompt = persona + "\nReturn only JSON with a blocks array, preserving the input shape. Do not use tools.\n" + json.dumps({"blocks": blocks}, ensure_ascii=False)
+        timeout = 120
+        with tempfile.TemporaryDirectory(prefix="agy-task-") as workspace:
+            try:
+                proc = subprocess.run(
+                    ["agy", "--input-format", "stream-json", "--output-format", "stream-json",
+                     "--model", model, "--disable-slash-commands"],
+                    input=json.dumps({"event": "user", "message": {"content": prompt}}) + "\n",
+                    capture_output=True, text=True, encoding="utf-8", cwd=workspace, timeout=timeout, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise RuntimeError(f"agy failed: {exc}") from exc
+        try:
+            results = [event["result"] for line in proc.stdout.splitlines()
+                       if (event := json.loads(line)).get("event") == "result"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("agy returned invalid JSON events") from exc
+        if proc.returncode or len(results) != 1 or results[0].get("status") != "SUCCESS":
+            error = results[0].get("error") if results else proc.stderr.strip()
+            raise RuntimeError(f"agy failed: {error or 'no successful result'}")
+        text = (results[0].get("response") or "").strip()
+        if not text:
+            raise RuntimeError("agy returned empty output")
+        return json.loads(text)["blocks"]
+    return ask
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -235,7 +266,7 @@ def _send(work: list[tuple], ask) -> int:
     for f, target, text, _ in work:
         try:
             new_text, done, refused = rewrite_text(text, str(f), ask)
-        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
+        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, RuntimeError) as e:
             print(f"rewrite: {f}: {e}", file=sys.stderr)
             failed = 1
             continue
@@ -246,21 +277,24 @@ def _send(work: list[tuple], ask) -> int:
 
 
 def run(args) -> int:
-    url = gateway_url(args.url)
+    url = gateway_url(args.url) if args.url or os.environ.get("CODEJIG_REWRITE_URL") else None
     model = args.model or DEFAULT_MODEL
+    google = model.split("/")[-1].startswith("gemini-")
+    if google:
+        model, url = model.split("/")[-1], None
     work = _work(args.path or [])
     for f, *_, blocks in work:
         print(f"rewrite: {f}: {len(blocks)} comment blocks flagged", file=sys.stderr)
     if not work or args.check:
         return 0
     sent = sum(len(t) for *_, blocks in work for b in blocks for _, t, _ in b)
-    print(f"rewrite: {sent} characters of comment text (no code) would go to {url}, model {model}", file=sys.stderr)
+    print(f"rewrite: {sent} characters of comment text (no code) would go to {url or 'agy (official Antigravity runtime)'}, model {model}", file=sys.stderr)
     refused = _confirmed(args)
     if refused:
         return refused
     try:
         persona = Path(args.persona).read_text(encoding="utf-8") if args.persona else PERSONA
-        ask = gateway(url, model, persona, gateway_key())
+        ask = gateway(url, model, persona, gateway_key()) if url else antigravity(model, persona)
     except (OSError, ValueError) as e:
         print(f"rewrite: {e}", file=sys.stderr)
         return 1
