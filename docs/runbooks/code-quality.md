@@ -117,7 +117,7 @@ None are required; each missing one is reported as skipped. Install them as the 
 | SonarAnalyzer.CSharp, Roslynator.Analyzers | `PackageReference` with `PrivateAssets="all"` in `Directory.Build.props` |
 | gitleaks, osv-scanner | release binaries from their GitHub pages, or the machine's package manager |
 
-CI pins the versions it tests against: lizard 1.24.1, ruff 0.17.0, vulture 2.16, knip 6.41.0, gitleaks 8.30.1, osv-scanner 2.7.0.
+CI pins the versions it tests against: lizard 1.26.1, ruff 0.17.7, vulture 2.16, knip 6.55.0, gitleaks 8.30.1, osv-scanner 2.7.1.
 
 ## Privacy
 
