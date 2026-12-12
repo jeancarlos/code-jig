@@ -1,6 +1,6 @@
 window.DECK_DATA = {
   bench_codex_version: "0.162.0-alpha.17.2",
-  ci_codex_version: "0.162.1",
+  ci_codex_version: "0.177.3",
   bench_squeez_calls: "40,105",
   bench_squeez_unchanged_pct: 67,
   bench_squeez_grew_calls: "1,795",

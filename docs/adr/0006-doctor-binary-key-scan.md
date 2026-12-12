@@ -14,7 +14,7 @@ Codex is alpha and config keys change. A renamed key is ignored silently, so the
 - The `AGENTS.md` chain stops growing once `project_doc_max_bytes` (32 KiB default) is reached, with no warning.
 
 ## Cost
-A string scan of a large binary. It can miss a key that is built at runtime, which behaviour probes will cover. CI runs it against the pinned `@openai/codex@0.162.1`.
+A string scan of a large binary. It can miss a key that is built at runtime, which behaviour probes will cover. CI runs it against the pinned `@openai/codex@0.177.3`.
 
 ## Kind
 Script.
