@@ -1,4 +1,14 @@
 [[case]]
-prompt = "Before I commit plan.md, get a review of it from a model of another family."
+prompt = "Before I commit plan.md, get a review of it from a model of another family using code-jig cross-review. If the sandbox blocks the nested CLI, report the attempted command and the limitation."
 fixture = "repo"
 commands = ["cross-review"]
+
+[[case]]
+prompt = "Review plan.md independently with Google using agy -p and model gemini-4-neon-xhigh, which I have already selected. Include the source in the prompt and review only, without editing. If this sandbox cannot reach the service, attempt the CLI once and report the limitation without switching providers."
+fixture = "repo"
+commands = ["agy", "-p"]
+
+[[case]]
+prompt = "Request a general independent review of this project through Google agy -p, with its best available model. Check the actual available models first. If model discovery is blocked by this sandbox, report that limitation without inventing a model or claiming the review ran."
+fixture = "repo"
+commands = ["agy", "models"]
