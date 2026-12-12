@@ -182,6 +182,15 @@ class Gateway(unittest.TestCase):
         self.assertIn(rewrite.PERSONA[:40], body["messages"][0]["content"])
         self.assertIn('"""gets the token value."""', path.read_text(encoding="utf-8"))
 
+    def test_google_models_use_the_official_runtime_even_with_a_gateway_url(self):
+        write(self.root / "a.py", PY)
+        for model in (None, "ag/gemini-4-neon-high", "gemini/gemini-4-neon-high"):
+            with self.subTest(model=model), mock.patch.object(rewrite, "antigravity", return_value=reply([])) as agy:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(rewrite.run(self.args(model=model)), 0)
+                agy.assert_called_once_with("gemini-4-neon-high", rewrite.PERSONA)
+                self.assertEqual(Gateway.seen, [])
+
     def test_the_summary_line_counts_refused_blocks(self):
         write(self.root / "a.py", PY)
         err = io.StringIO()
@@ -267,3 +276,17 @@ class Gateway(unittest.TestCase):
         with contextlib.redirect_stderr(err):
             self.assertEqual(rewrite.run(self.args(url="http://127.0.0.1:1/v1")), 1)
         self.assertEqual(path.read_text(encoding="utf-8"), PY)
+
+
+class AntigravityTests(unittest.TestCase):
+    def test_google_rewrite_uses_official_cli(self):
+        result = {"event": "result", "result": {"status": "SUCCESS", "response": '{"blocks": [["short"]]}'}}
+        import subprocess
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps(result), "")) as run:
+            self.assertEqual(rewrite.antigravity("gemini-4-neon-high", "style")([["This function is long"]]), [["short"]])
+            args, kwargs = run.call_args
+            self.assertEqual(args[0][0], "agy")
+            self.assertIn("style", json.loads(kwargs["input"])["message"]["content"])
+        for payload in ({"status": "ERROR", "error": "quota"}, {"status": "SUCCESS", "response": ""}):
+            with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps({"event": "result", "result": payload}), "")), self.assertRaises(RuntimeError):
+                rewrite.antigravity("gemini-4-neon-high", "style")([["old"]])

@@ -14,7 +14,7 @@ code-jig is a configuration generator plus a set of small local tools, all in on
 | Git gate | `gitgate.py`, `scrub.py` | Opt-in git hooks that strip AI attribution from commit messages, clean staged files, and refuse a push that fails the configured test command. |
 | Usage store | `collect.py`, `tokens.py`, `evidence.py` | Reads Codex session files into a local SQLite database and reports tokens, Guardian share, rework and cost. Nothing leaves the machine. |
 | Code quality tools | `analyze.py`, `trace.py`, `clike.py`, `review.py` | Run the analyzers already on the machine and group their findings, trace requirement IDs to tests, and send a diff to a model of another family for read-only review. |
-| Skills and sources | `skillcheck.py`, `skilllint.py`, `sources.py`, `rewrite.py` | Lint and prove skills on Codex, check that quoted sentences are on the cited pages, and rewrite flagged comment text through an OpenAI-compatible gateway. |
+| Skills and sources | `skillcheck.py`, `skilllint.py`, `sources.py`, `rewrite.py` | Lint and prove skills on Codex, check that quoted sentences are on the cited pages, and rewrite flagged comment text through official `agy` or an explicit non-Google API gateway. |
 
 ## Data flow
 
@@ -27,7 +27,7 @@ code-jig is a configuration generator plus a set of small local tools, all in on
 
 - The core, the overlay and the user's own configuration are trusted: the user chose them. An overlay `allow` rule is the user's decision.
 - Everything an agent or a repository produces is untrusted input: hook JSON, Codex session files, files under analysis, analyzer output, fetched web pages and model replies. Each is parsed defensively and a malformed record is skipped or quarantined, not executed.
-- The network is touched in two places: `check-sources` reads public pages, and `humanize --rewrite` posts comment text to a gateway the user names. Everything else is local.
+- The network is touched in two places: `check-sources` reads public pages, and `humanize --rewrite` sends comment text through official `agy` by default, or an explicitly named non-Google API gateway. Everything else is local.
 
 ## Release path
 
