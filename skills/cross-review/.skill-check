@@ -1,8 +1,8 @@
 {
- "digest": "4c8c7277213f0fde9d74ecd4172de87920ef7713766cdeaea167765d0d9f7093",
- "evals": "5c48438bd98cdb2783b255bf87e55e581cf0bcd93f654604f87040064152e633",
+ "digest": "dafb0443b941f5c7473d3dbe6b7cf90ff738682c7299f7974a3974c105720b8c",
+ "evals": "5b747feae8ad30b5d158645f678688d1bdaa343b3631a4c801b32b4901d754ba",
  "review": "ship",
- "live": "3/3",
+ "live": "1/1",
  "codex": "codex-cli 0.176.0-alpha.10",
  "date": "2026-12-12"
 }

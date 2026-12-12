@@ -22,6 +22,7 @@ class Overlay:
     prose_gate: bool = False
     push_cleanup: bool | None = None
     memories: bool | None = None
+    rewrite_command: tuple[str, ...] = ()
 
 
 def _flags(path: Path, data: dict, compact) -> dict:
@@ -49,7 +50,11 @@ def load(root: Path) -> Overlay:
         raise ValueError(f"{path}: core_writable must be true or false")
     compact = data.get("auto_compact_token_limit")
     flags = _flags(path, data, compact)
-    return Overlay(root, str(data["core_version"]), data["core_writable"], compact, **flags)
+    command = data.get("rewrite_command", [])
+    if not isinstance(command, list) or any(not isinstance(v, str) or not v.strip() for v in command):
+        raise ValueError(f"{path}: rewrite_command must be an array of nonempty strings")
+    return Overlay(root, str(data["core_version"]), data["core_writable"], compact,
+                   rewrite_command=tuple(command), **flags)
 
 
 def init(target: Path) -> Path:

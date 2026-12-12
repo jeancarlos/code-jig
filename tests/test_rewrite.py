@@ -4,6 +4,8 @@ import contextlib
 import http.server
 import io
 import json
+import subprocess
+import sys
 import threading
 import unittest
 from types import SimpleNamespace
@@ -109,27 +111,18 @@ class Apply(unittest.TestCase):
 
 
 class Settings(unittest.TestCase):
-    def test_url_comes_from_the_flag_then_the_rewrite_variable_then_the_gateway_variable(self):
-        env = {"NINEROUTER_URL": "http://gw:1/", "CODEJIG_REWRITE_URL": "http://own:2/v1"}
-        with mock.patch.dict("os.environ", env, clear=True):
-            self.assertEqual(rewrite.gateway_url("http://flag/v1"), "http://flag/v1")
-            self.assertEqual(rewrite.gateway_url(None), "http://own:2/v1")
-        with mock.patch.dict("os.environ", {"NINEROUTER_URL": "http://gw:1/"}, clear=True):
-            self.assertEqual(rewrite.gateway_url(None), "http://gw:1/v1")
+    def test_url_has_no_vendor_defaults(self):
+        with mock.patch.dict("os.environ", {"CODEJIG_REWRITE_URL": "https://runtime.example/v1"}, clear=True):
+            self.assertEqual(rewrite.gateway_url("https://chosen.example/v1"), "https://chosen.example/v1")
+            self.assertEqual(rewrite.gateway_url(None), "https://runtime.example/v1")
         with mock.patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(rewrite.gateway_url(None), rewrite.DEFAULT_URL)
+            self.assertIsNone(rewrite.gateway_url(None))
 
-    def test_key_comes_from_the_variables_then_the_key_file(self):
-        home = tree(self)
-        write(home / ".config" / "9router.key", "file-key\n")
-        with mock.patch.dict("os.environ", {}, clear=True), mock.patch("pathlib.Path.home", return_value=home):
-            self.assertEqual(rewrite.gateway_key(), "file-key")
-            with mock.patch.dict("os.environ", {"NINEROUTER_KEY": "env-key"}):
-                self.assertEqual(rewrite.gateway_key(), "env-key")
-            with mock.patch.dict("os.environ", {"NINEROUTER_KEY": "env-key", "CODEJIG_REWRITE_KEY": "own-key"}):
-                self.assertEqual(rewrite.gateway_key(), "own-key")
-        with mock.patch.dict("os.environ", {}, clear=True), mock.patch("pathlib.Path.home", return_value=tree(self)):
+    def test_key_is_only_read_from_the_explicit_rewrite_variable(self):
+        with mock.patch.dict("os.environ", {}, clear=True), mock.patch("pathlib.Path.read_text", side_effect=AssertionError("credential file opened")):
             self.assertIsNone(rewrite.gateway_key())
+        with mock.patch.dict("os.environ", {"CODEJIG_REWRITE_KEY": "own-key"}, clear=True):
+            self.assertEqual(rewrite.gateway_key(), "own-key")
 
 
 class Gateway(unittest.TestCase):
@@ -182,14 +175,11 @@ class Gateway(unittest.TestCase):
         self.assertIn(rewrite.PERSONA[:40], body["messages"][0]["content"])
         self.assertIn('"""gets the token value."""', path.read_text(encoding="utf-8"))
 
-    def test_google_models_use_the_official_runtime_even_with_a_gateway_url(self):
+    def test_explicit_gateway_preserves_the_configured_model(self):
         write(self.root / "a.py", PY)
-        for model in (None, "ag/gemini-4-neon-high", "gemini/gemini-4-neon-high"):
-            with self.subTest(model=model), mock.patch.object(rewrite, "antigravity", return_value=reply([])) as agy:
-                with contextlib.redirect_stderr(io.StringIO()):
-                    self.assertEqual(rewrite.run(self.args(model=model)), 0)
-                agy.assert_called_once_with("gemini-4-neon-high", rewrite.PERSONA)
-                self.assertEqual(Gateway.seen, [])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rewrite.run(self.args(model="provider/model")), 0)
+        self.assertEqual(Gateway.seen[0][1]["model"], "provider/model")
 
     def test_the_summary_line_counts_refused_blocks(self):
         write(self.root / "a.py", PY)
@@ -278,15 +268,52 @@ class Gateway(unittest.TestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), PY)
 
 
-class AntigravityTests(unittest.TestCase):
-    def test_google_rewrite_uses_official_cli(self):
-        result = {"event": "result", "result": {"status": "SUCCESS", "response": '{"blocks": [["short"]]}'}}
-        import subprocess
-        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps(result), "")) as run:
-            self.assertEqual(rewrite.antigravity("gemini-4-neon-high", "style")([["This function is long"]]), [["short"]])
-            args, kwargs = run.call_args
-            self.assertEqual(args[0][0], "agy")
-            self.assertIn("style", json.loads(kwargs["input"])["message"]["content"])
-        for payload in ({"status": "ERROR", "error": "quota"}, {"status": "SUCCESS", "response": ""}):
-            with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps({"event": "result", "result": payload}), "")), self.assertRaises(RuntimeError):
-                rewrite.antigravity("gemini-4-neon-high", "style")([["old"]])
+class CommandTests(unittest.TestCase):
+    def test_command_uses_json_stdin_without_a_shell_in_an_empty_workspace(self):
+        program = "import json,sys; p=json.load(sys.stdin); assert p['model']=='chosen'; assert p['persona']=='style'; print(json.dumps({'blocks':p['blocks']}))"
+        ask = rewrite.command([sys.executable, "-c", program], "chosen", "style")
+        self.assertEqual(ask([["untrusted `text` $(touch nope)"]]), [["untrusted `text` $(touch nope)"]])
+
+    def test_command_failure_is_not_replaced_with_a_gateway(self):
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, "", "failed")), self.assertRaises(RuntimeError):
+            rewrite.command(["runtime"], None, "style")([["old"]])
+
+    def test_invalid_command_is_rejected(self):
+        for argv in ([], "runtime --flag", [None], [""], ["runtime", 2]):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                rewrite.command(argv, None, "style")
+
+    def test_overlay_configures_a_runtime_without_provider_logic_in_core(self):
+        root = tree(self)
+        write(root / "overlay.toml", 'core_version="v0.13.1"\ncore_writable=false\nrewrite_command=["runtime", "--json"]\n')
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(rewrite.configured_command(None, str(root)), ["runtime", "--json"])
+            self.assertEqual(rewrite.configured_command('["explicit"]', str(root)), ["explicit"])
+
+    def test_missing_configuration_sends_nothing(self):
+        root = tree(self)
+        path = write(root / "a.py", PY)
+        args = SimpleNamespace(path=[str(path)], check=False, yes=True, model=None,
+                               persona=None, url=None, command=None, overlay=str(root))
+        with mock.patch.dict("os.environ", {}, clear=True), mock.patch("subprocess.run") as run, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rewrite.run(args), 1)
+        run.assert_not_called()
+        self.assertEqual(path.read_text(encoding="utf-8"), PY)
+
+    def test_invalid_overlay_command_is_rejected(self):
+        root = tree(self)
+        for value in ('"shell command"', '[1]', '[""]', 'true'):
+            write(root / "overlay.toml", f'core_version="v0.13.1"\ncore_writable=false\nrewrite_command={value}\n')
+            with self.subTest(value=value), mock.patch.dict("os.environ", {}, clear=True), self.assertRaises(ValueError):
+                rewrite.configured_command(None, str(root))
+
+    def test_runtime_failure_stops_the_remaining_batch(self):
+        root = tree(self)
+        first = write(root / "a.py", PY)
+        second = write(root / "b.py", PY)
+        ask = mock.Mock(side_effect=RuntimeError("runtime unavailable"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(rewrite._send(rewrite._work([str(first), str(second)]), ask), 1)
+        ask.assert_called_once()
+        self.assertEqual(first.read_text(encoding="utf-8"), PY)
+        self.assertEqual(second.read_text(encoding="utf-8"), PY)
