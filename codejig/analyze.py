@@ -853,7 +853,8 @@ def _wanted(tool: str, f: Finding, root: Path) -> bool:
 
 def _add_new(findings: list[Finding], seen: set, found: list[Finding]) -> None:
     for f in found:
-        key = (f.tool, f.rule, f.path, f.line, "" if f.line else f.message)
+        detail = f.message if f.tool == "knip" or not f.line else ""
+        key = (f.tool, f.rule, f.path, f.line, detail)
         if key not in seen:
             seen.add(key)
             findings.append(f)

@@ -425,6 +425,14 @@ class Run(unittest.TestCase):
         self.assertEqual(len(report.findings), 1)
         self.assertEqual(report.errors, [])
 
+    def test_knip_keeps_distinct_dependencies_on_one_line(self):
+        deps = [{"name": name, "line": 1} for name in ("left-pad", "is-odd", "left-pad")]
+        out = json.dumps({"issues": [{"file": "package.json", "dependencies": deps}]})
+        fake_tool(self.bindir, "knip", out, code=1)
+        report = analyze.run_tools([self.tool("knip", analyze.parse_knip)], self.root, {"node"}, path=str(self.bindir))
+        self.assertEqual([(f.line, f.message) for f in report.findings],
+                         [(1, "dependencies: left-pad"), (1, "dependencies: is-odd")])
+
     def test_a_failure_exit_is_an_error_even_when_findings_parsed(self):
         fake_tool(self.bindir, "mypy", "a.py:1: error: bad  [misc]\n", code=2)
         write(self.root / "mypy.ini", "[mypy]\n")
