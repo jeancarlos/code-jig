@@ -115,11 +115,12 @@ class Apply(unittest.TestCase):
 
 class Settings(unittest.TestCase):
     def test_url_has_no_vendor_defaults(self):
+        root = tree(self)
         with mock.patch.dict("os.environ", {"CODEJIG_REWRITE_URL": "https://runtime.example/v1"}, clear=True):
             self.assertEqual(rewrite._route("https://chosen.example/v1", None, None), ("https://chosen.example/v1", ()))
             self.assertEqual(rewrite._route(None, None, None), ("https://runtime.example/v1", ()))
         with mock.patch.dict("os.environ", {"NINEROUTER_URL": "http://old"}, clear=True), self.assertRaises(ValueError):
-            rewrite._route(None, None, str(tree(self)))
+            rewrite._route(None, None, str(root))
 
     def test_key_is_only_read_from_the_explicit_rewrite_variable(self):
         with mock.patch.dict("os.environ", {}, clear=True), mock.patch("pathlib.Path.read_text", side_effect=AssertionError("credential file opened")):
