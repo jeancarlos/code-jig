@@ -4,6 +4,8 @@ What changed in each release, written for the people who install code-jig. Versi
 
 ## Unreleased
 
+- `humanize --rewrite` now requires a configured command or an explicit gateway and model. The personal overlay includes an optional adapter for the official `agy` CLI. If you used the old local gateway defaults or key file, follow the [migration steps](docs/rewrite.md#using-an-api-gateway).
+
 ## 0.13.1 - 2026-10-20
 
 - `doctor`, `cross-review` and `skill-check` find the native Codex binary behind an npm launcher such as `codex.CMD`, so a Windows install no longer needs `--codex-bin`.

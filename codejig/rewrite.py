@@ -1,15 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Jean Souza
 # SPDX-License-Identifier: Apache-2.0
 import ast
+import http.client
 import json
 import os
 import re
+import subprocess
 import sys
-import urllib.error
+import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from codejig import overlay, paths
 from codejig.atomicwrite import atomic_write, resolve_inside
 from codejig.clike import LANGS, comment_spans, has_regex_literal
 from codejig.humanize import (
@@ -23,8 +26,6 @@ from codejig.humanize import (
 from codejig.watermark import ATTRIBUTION, INVISIBLE_CHARS
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
-DEFAULT_URL = "http://localhost:20128/v1"
-DEFAULT_MODEL = "ag/gemini-3.8-flash-high"
 PERSONA = (
     "You edit code comments and docstrings so they read like a busy senior engineer wrote them. "
     "Plain words, short sentences, say what is non-obvious or why, never restate the code. "
@@ -111,13 +112,12 @@ def SAFE(old: str, new: str) -> bool:
     return _scrub(new, dict.fromkeys(("dashes", "quotes", "ellipsis", "emoji", "citations"), 0)) == new
 
 
-def _block_ok(block, answer) -> bool:
-    return (isinstance(answer, list) and len(answer) == len(block) and all(isinstance(a, str) for a in answer)
-            and all(SAFE(old, new) for (_, old, _), new in zip(block, answer, strict=True)))
+def _matches(block, answer) -> bool:
+    return isinstance(answer, list) and len(answer) == len(block) and all(isinstance(line, str) for line in answer)
 
 
 def _apply(lines: list[str], block, answer) -> int:
-    if not _block_ok(block, answer):
+    if not all(SAFE(old, new) for (_, old, _), new in zip(block, answer, strict=True)):
         return 0
     for (n, _, (head, tail)), new in zip(block, answer, strict=True):
         if new:
@@ -151,14 +151,50 @@ def rewrite_text(text: str, path: str, ask) -> tuple[str, int, int]:
     if not blocks:
         return text, 0, 0
     answers = ask([[t for _, t, _ in b] for b in blocks])
-    if not isinstance(answers, list) or len(answers) != len(blocks):
-        return text, 0, len(blocks)
+    if (not isinstance(answers, list) or len(answers) != len(blocks)
+            or not all(_matches(b, a) for b, a in zip(blocks, answers, strict=True))):
+        raise ValueError("rewrite reply must preserve the number of blocks and string lines in each block")
     lines = text.split("\n")
     done = sum(_apply(lines, block, answer) for block, answer in zip(blocks, answers, strict=True))
     new_text = "\n".join(lines)
     if done and (_skeleton(new_text, path) is None or _skeleton(new_text, path) != _skeleton(text, path)):
         return text, 0, len(blocks)
     return (new_text, done, len(blocks) - done) if done else (text, 0, len(blocks))
+
+
+def command(argv: tuple[str, ...], model: str | None, persona: str):
+    def ask(blocks):
+        body = json.dumps({"model": model, "persona": persona, "blocks": blocks}, ensure_ascii=False)
+        env = os.environ.copy()
+        env.pop("CODEJIG_REWRITE_KEY", None)
+        with tempfile.TemporaryDirectory(prefix="codejig-rewrite-") as workspace:
+            try:
+                proc = subprocess.run(argv, input=body, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      encoding="utf-8", cwd=workspace, env=env, timeout=120, check=False)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("rewrite command timed out after 120 seconds") from exc
+        if proc.returncode:
+            raise RuntimeError(f"rewrite command failed (exit {proc.returncode})")
+        return json.loads(proc.stdout)["blocks"]
+    return ask
+
+
+def _route(url: str | None, raw: str | None, overlay_root: str | None) -> tuple[str | None, tuple[str, ...]]:
+    if url is None and raw is None:
+        url = os.environ.get("CODEJIG_REWRITE_URL")
+        raw = os.environ.get("CODEJIG_REWRITE_COMMAND")
+    if url is not None:
+        if raw is not None:
+            raise ValueError("choose a rewrite command or a gateway URL, not both")
+        if not url.strip():
+            raise ValueError("empty gateway URL")
+        return url, ()
+    if raw is not None:
+        return None, overlay.rewrite_argv(json.loads(raw))
+    root = Path(overlay_root or os.environ.get("CODE_JIG_OVERLAY") or paths.default_overlay()).expanduser()
+    if (root / "overlay.toml").is_file() and (argv := overlay.load(root).rewrite_command):
+        return None, argv
+    raise ValueError("configure --command, CODEJIG_REWRITE_COMMAND or overlay rewrite_command, or set --url and --model")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -168,8 +204,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def gateway(url: str, model: str, persona: str, key: str | None):
     parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in LOOPBACK):
-        raise ValueError(f"gateway URL must be https, or http to this machine: {url}")
+    if not parts.hostname or (parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in LOOPBACK)):
+        raise ValueError("gateway URL must be https, or http to this machine")
+    if parts.username is not None or parts.query or parts.fragment:
+        raise ValueError("gateway base URL cannot include credentials, a query or a fragment")
 
     def ask(blocks):
         body = json.dumps({
@@ -180,28 +218,19 @@ def gateway(url: str, model: str, persona: str, key: str | None):
         headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})}
         req = urllib.request.Request(f"{url.rstrip('/')}/chat/completions", data=body, headers=headers)
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=120) as r:
-            content = json.load(r)["choices"][0]["message"]["content"]
+            try:
+                content = json.load(r)["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise ValueError("invalid gateway response") from exc
+        if not isinstance(content, str):
+            raise TypeError("expected gateway message text")
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip())
         return json.loads(content)["blocks"]
     return ask
 
 
-def gateway_url(given: str | None) -> str:
-    url = given or os.environ.get("CODEJIG_REWRITE_URL")
-    if url:
-        return url
-    base = os.environ.get("NINEROUTER_URL", "").rstrip("/")
-    return DEFAULT_URL if not base else base if base.endswith("/v1") else base + "/v1"
-
-
 def gateway_key() -> str | None:
-    for name in ("CODEJIG_REWRITE_KEY", "NINEROUTER_KEY"):
-        if os.environ.get(name):
-            return os.environ[name]
-    try:
-        return (Path.home() / ".config" / "9router.key").read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
+    return os.environ.get("CODEJIG_REWRITE_KEY") or None
 
 
 def _work(paths: list[str]) -> list[tuple]:
@@ -231,37 +260,34 @@ def _confirmed(args) -> int:
 
 
 def _send(work: list[tuple], ask) -> int:
-    failed = 0
     for f, target, text, _ in work:
         try:
             new_text, done, refused = rewrite_text(text, str(f), ask)
-        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
+            if done:
+                atomic_write(target, new_text.encode("utf-8"))
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, RuntimeError) as e:
             print(f"rewrite: {f}: {e}", file=sys.stderr)
-            failed = 1
-            continue
-        if done:
-            atomic_write(target, new_text.encode("utf-8"))
+            return 1
         print(f"rewrite: {f}: {done} of the flagged blocks rewritten, {refused} refused", file=sys.stderr)
-    return failed
+    return 0
 
 
 def run(args) -> int:
-    url = gateway_url(args.url)
-    model = args.model or DEFAULT_MODEL
     work = _work(args.path or [])
     for f, *_, blocks in work:
         print(f"rewrite: {f}: {len(blocks)} comment blocks flagged", file=sys.stderr)
     if not work or args.check:
         return 0
     sent = sum(len(t) for *_, blocks in work for b in blocks for _, t, _ in b)
-    print(f"rewrite: {sent} characters of comment text (no code) would go to {url}, model {model}", file=sys.stderr)
-    refused = _confirmed(args)
-    if refused:
-        return refused
     try:
+        url, argv = _route(args.url, args.command, args.overlay)
+        model = args.model or os.environ.get("CODEJIG_REWRITE_MODEL")
+        if url and not (model and model.strip()):
+            raise ValueError("an API gateway requires --model or CODEJIG_REWRITE_MODEL")
         persona = Path(args.persona).read_text(encoding="utf-8") if args.persona else PERSONA
-        ask = gateway(url, model, persona, gateway_key())
-    except (OSError, ValueError) as e:
-        print(f"rewrite: {e}", file=sys.stderr)
+        ask = gateway(url, model, persona, gateway_key()) if url else command(argv, model, persona)
+    except (OSError, ValueError) as exc:
+        print(f"rewrite: {exc}", file=sys.stderr)
         return 1
-    return _send(work, ask)
+    print(f"rewrite: {sent} characters of comment text (no code) would go to {url or argv[0]}, model {model or 'command default'}", file=sys.stderr)
+    return _confirmed(args) or _send(work, ask)
