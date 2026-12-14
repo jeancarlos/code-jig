@@ -20,7 +20,7 @@ Out of scope: an attacker who already controls the user's account, overlay or ma
 
 1. Agent and repository content to code-jig: hook JSON on stdin, session files, files under analysis, analyzer output. Untrusted.
 2. code-jig to the filesystem: the Codex home, skills directory, Claude Code settings and working tree. Writes cross this boundary.
-3. code-jig to the network: `check-sources` and `humanize --rewrite` only.
+3. `check-sources` reads public pages. After confirmation or `--yes`, `humanize --rewrite` sends comment text and style instructions to a gateway or a trusted command. The command runs with the user's permissions and may use the network.
 4. The project to the user: the signed, attested wheel from PyPI and GitHub releases.
 
 ## Secure design principles
@@ -40,7 +40,7 @@ Out of scope: an attacker who already controls the user's account, overlay or ma
 | Shell and command injection | Every subprocess call passes a list, never user text in a shell. The one `shell=True` runs the test command the user configured themselves (`gitgate.py`). Checked by CodeQL. |
 | Path traversal and symlink attacks | `resolve_inside` allowlists regular files inside a root; archive members are staged from `git archive` by the build, not extracted from user input. |
 | Server-side request forgery | `sources.py` refuses non-public addresses before connecting, checks the connected peer address, and checks every redirect (`tests/test_sources.py`). |
-| Credential leakage | The key is read from the environment or a user file, sent only over https or to loopback, and never across a redirect (`rewrite.gateway`). gitleaks scans the full history in CI. |
+| Credential leakage | The gateway reads `CODEJIG_REWRITE_KEY` from the environment and sends it only over HTTPS or to loopback, with redirects disabled. The runtime command receives a copy of the environment with that key removed. gitleaks scans the full history in CI. |
 | Improper certificate validation | The Python default context is used; nothing sets `CERT_NONE` or `check_hostname = False`. |
 | Untrusted deserialization | Only `json`, `tomllib` and `sqlite3` parse input; there is no `pickle`, `eval` or `exec`. |
 | Malformed input crashing tools | Parsers return errors or quarantine the record; ClusterFuzzLite fuzzes the parsers on every code change and before each release (`fuzz/targets.py`). |
