@@ -21,6 +21,13 @@ class Overlay:
     git_gate: bool = False
     prose_gate: bool = False
     push_cleanup: bool | None = None
+    rewrite_command: tuple[str, ...] = ()
+
+
+def rewrite_argv(value) -> tuple[str, ...]:
+    if not isinstance(value, list) or not value or any(not isinstance(v, str) or not v.strip() or "\0" in v for v in value):
+        raise ValueError("rewrite_command must be a nonempty array of nonempty strings")
+    return tuple(value)
 
 
 def _flags(path: Path, data: dict, compact) -> dict:
@@ -47,7 +54,8 @@ def load(root: Path) -> Overlay:
         raise ValueError(f"{path}: core_writable must be true or false")
     compact = data.get("auto_compact_token_limit")
     flags = _flags(path, data, compact)
-    return Overlay(root, str(data["core_version"]), data["core_writable"], compact, **flags)
+    command = rewrite_argv(data["rewrite_command"]) if "rewrite_command" in data else ()
+    return Overlay(root, str(data["core_version"]), data["core_writable"], compact, rewrite_command=command, **flags)
 
 
 def init(target: Path) -> Path:
