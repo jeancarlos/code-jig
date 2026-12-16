@@ -10,7 +10,9 @@ PYTHONPATH=<core> python3 -m codejig evidence --analyze 10       # add analyze f
 PYTHONPATH=<core> python3 -m codejig evidence --json > evidence.json
 ```
 
-It runs `collect` first, so a session that ended in an error (which skips the `Stop` hook) is still counted. After upgrading from a version before v0.7.0, run `code-jig collect --rescan` once so older sessions get their exit codes, skill reads and Guardian outcomes too.
+It runs `collect` first, so a session that ended in an error (which skips the `Stop` hook) is still counted. Incremental collection leaves previously recorded exit codes unchanged.
+
+After upgrading, run `code-jig collect --rescan` once to recalculate past test results with the corrected exit codes. This also fills in skill reads and Guardian outcomes for sessions collected before v0.7.0. Back up the tracker database first. A rescan rebuilds it from the session files still on disk and drops records for missing files.
 
 ## How commits are split
 

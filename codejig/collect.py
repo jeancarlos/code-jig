@@ -33,7 +33,9 @@ CREATE VIEW call_view AS
 """
 USAGE_KEYS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 CMD = re.compile(r'\bcmd:\s*"((?:[^"\\]|\\.)*)"')
-EXIT = re.compile(r'"exit_code"\s*:\s*(-?\d+)|Exit code:\s*(-?\d+)|exited with code\s+(-?\d+)')
+EXIT = re.compile(r"(?:Exit code:|(?:[Pp]rocess )?exited with code)[ \t]*(-?[0-9]+)[ \t]*")
+EXIT_HEADER = re.compile(r"(?:Chunk ID|Wall time|Original token count):[^\r\n]*")
+COMPLETED_OUTPUT = re.compile(r"Script completed\r?\n(?:Wall time:? [^\r\n]+\r?\n)?Output:(?:\r?\n)?")
 SKILL = re.compile(r"skills[/\\]+([A-Za-z0-9_.-]+)[/\\]+SKILL\.md")
 OUTPUTS = ("function_call_output", "custom_tool_call_output")
 MARK_BYTES = 4096
@@ -119,23 +121,45 @@ def cell_commands(payload: dict) -> list[tuple[str, bool]]:
     return [(_decode(m.group(1)), "require_escalated" in text[a:b]) for m, a, b in zip(found, starts, ends, strict=True)]
 
 
-def _output_text(payload: dict) -> str:
-    out = payload.get("output")
-    if isinstance(out, list):
-        return "\n".join(o["text"] for o in out if isinstance(o, dict) and isinstance(o.get("text"), str))
-    return out if isinstance(out, str) else ""
+def _text_exit_code(text: str) -> int | None:
+    for line in text.splitlines():
+        match = EXIT.fullmatch(line)
+        if match:
+            return int(match[1])
+        if not EXIT_HEADER.fullmatch(line):
+            break
+    return None
+
+
+def _structured_exit_code(result: dict) -> int | None:
+    meta = result.get("metadata")
+    code = meta.get("exit_code") if isinstance(meta, dict) else None
+    if type(code) is int:
+        return code
+    code = result.get("exit_code")
+    return code if type(code) is int else None
 
 
 def exit_code(payload: dict) -> int | None:
-    text = _output_text(payload)
-    try:
-        meta = json.loads(text).get("metadata")
-    except (ValueError, AttributeError):
-        meta = None
-    if isinstance(meta, dict) and isinstance(meta.get("exit_code"), int):
-        return meta["exit_code"]
-    m = EXIT.search(text)
-    return int(next(g for g in m.groups() if g is not None)) if m else None
+    out = payload.get("output")
+    if isinstance(out, str):
+        parts = [out]
+    elif isinstance(out, list):
+        parts = [o["text"] for o in out if isinstance(o, dict) and isinstance(o.get("text"), str)]
+        parts = parts[1:] if parts and COMPLETED_OUTPUT.fullmatch(parts[0]) else ["\n".join(parts)]
+    else:
+        return None
+    fallback = None
+    for part in parts:
+        try:
+            result = json.loads(part)
+        except ValueError:
+            if fallback is None:
+                fallback = _text_exit_code(part)
+        else:
+            if isinstance(result, dict) and (code := _structured_exit_code(result)) is not None:
+                return code
+    return fallback
 
 
 def skills_of(cmd: str) -> list[str]:
