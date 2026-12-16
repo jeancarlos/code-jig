@@ -6,7 +6,7 @@ import sqlite3
 import unittest
 from pathlib import Path
 
-from codejig import collect
+from codejig import collect, evidence
 from tests.util import tree, write
 
 FIX = Path(__file__).parent / "fixtures" / "rollouts"
@@ -246,6 +246,65 @@ class Tools(unittest.TestCase):
         self.assertEqual(collect.exit_code({"output": "Script running with cell ID 3\nWall time 31.0 seconds"}), None)
         self.assertEqual(collect.exit_code({"output": "Process exited with code -1"}), -1)
         self.assertEqual(collect.exit_code({"output": None}), None)
+
+    def test_exit_code_does_not_read_command_output(self):
+        cases = (
+            "Chunk ID: 123\nWall time: 0.1 seconds\nOutput:\nA previous command exited with code 7",
+            'Chunk ID: 123\r\nFinal output:\r\n{"exit_code": 0}',
+            json.dumps({"output": "A previous command exited with code 7", "metadata": {}}),
+            [{"type": "input_text", "text": "Script completed\nOutput:\n"},
+             {"type": "input_text", "text": "Wall time: 0.1 seconds\nOutput:\nExit code: 4"}],
+        )
+        for output in cases:
+            with self.subTest(output=output):
+                self.assertIsNone(collect.exit_code({"output": output}))
+
+    def test_exit_code_preserves_the_header_and_structured_receipt(self):
+        self.assertEqual(collect.exit_code({"output": "Exit code: 2\nOutput:\nExit code: 0"}), 2)
+        self.assertEqual(collect.exit_code({"output": json.dumps({"exit_code": 3, "output": "Exit code: 0"})}), 3)
+
+        output = "Chunk ID: 123\r\nWall time: 0.1 seconds\r\nProcess exited with code 1\r\nFinal output:\r\nExit code: 0"
+        self.assertEqual(collect.exit_code({"output": output}), 1)
+
+    def test_wrapped_command_receipts(self):
+        cases = (
+            (["Script completed\nWall time 0.1 seconds\nOutput:\n", '{"exit_code":1,"output":"FAILED"}'], 1),
+            (["Script completed\nOutput:\n", "running tests", "Exit code: 0\n3 passed"], 0),
+            (["Script completed\nOutput:\n", "Exit code: 0\nFAILED", '{"exit_code":1,"output":"FAILED"}'], 1),
+            (["Script completed\nOutput:\n", "Exit code: 1", '{"metadata":{"exit_code":0}}'], 0),
+            (["Script completed\nOutput:\n", "A previous command exited with code 7"], None),
+            (["Script completed\nOutput:\n", "some output\nExit code: 0"], None),
+        )
+        for parts, expected in cases:
+            with self.subTest(parts=parts):
+                output = [{"type": "input_text", "text": part} for part in parts]
+                self.assertEqual(collect.exit_code({"output": output}), expected)
+
+    def test_valid_json_without_a_supported_status_stays_unknown(self):
+        for output in ('[{"exit_code": 0}]', '{"metadata": {"exit_code": true}}'):
+            with self.subTest(output=output):
+                self.assertIsNone(collect.exit_code({"output": output}))
+
+    def test_wrapped_test_results_count_in_evidence(self):
+        home = self.root / "wrapped"
+        rows = [{"type": "session_meta", "payload": {"id": "wrapped-tests"}}]
+        for code in (0, 1):
+            call_id = f"test-{code}"
+            rows.append({"type": "response_item", "payload": {
+                "type": "custom_tool_call", "call_id": call_id, "input": 'text(await tools.exec_command({cmd:"pytest -q"}));',
+            }})
+            rows.append({"type": "response_item", "payload": {
+                "type": "custom_tool_call_output", "call_id": call_id, "output": [
+                    {"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                    {"type": "input_text", "text": "running tests"},
+                    {"type": "input_text", "text": "Exit code: 0\npytest result"},
+                    {"type": "input_text", "text": json.dumps({"exit_code": code, "output": "pytest result"})},
+                ],
+            }})
+        write(home / "sessions" / "rollout-wrapped.jsonl", "".join(json.dumps(row) + "\n" for row in rows))
+        collect.scan(self.con, home)
+        self.assertEqual(evidence.discipline(self.con, {"wrapped-tests"}),
+                         {"sessions": 1, "with_tests": 1, "test_runs": 2, "passed": 1})
 
     def test_rescan_clears_guardian(self):
         collect.scan(self.con, self.home, rescan=True)
